@@ -68,6 +68,15 @@ if (first) {
   const paper = await call('GET', '/paperdepot/api/paper?dir=' + encodeURIComponent(first.dir))
   check('GET /paper', paper.status === 200 && paper.json.index.includes('---'), `dir=${first.dir.slice(0, 40)}`)
   check('GET /paper 含概念/分类', Array.isArray(paper.json.concepts) && Array.isArray(paper.json.taxonomy), `concepts=${paper.json.concepts?.length} taxonomy=${paper.json.taxonomy?.length}`)
+  const fullPath = paper.json.paths && paper.json.paths.full
+  const entryPath = paper.json.paths && paper.json.paths.index
+  check(
+    'GET /paper 返回绝对路径（full/index）',
+    !!fullPath && path.isAbsolute(fullPath) && fullPath.endsWith('full.md') &&
+      !!entryPath && path.isAbsolute(entryPath) && entryPath.endsWith('index.md'),
+    String(fullPath),
+  )
+  check('GET /paper 的 paths.full 与 hasFull 一致', paper.json.hasFull === fs.existsSync(fullPath))
 }
 
 const concepts = await call('GET', '/paperdepot/api/concepts')
@@ -100,6 +109,73 @@ const byPath = await call('POST', '/paperdepot/api/import-path', Buffer.from(JSO
 check('POST /import-path（dry-run）', byPath.status === 202 && byPath.json.ok === true && byPath.json.dryRun === true, JSON.stringify(byPath.json))
 const byBadPath = await call('POST', '/paperdepot/api/import-path', Buffer.from(JSON.stringify({ path: path.join(cfgRoot, 'nope.pdf') })))
 check('POST /import-path 拒绝不存在路径', byBadPath.status === 404, byBadPath.json && byBadPath.json.error)
+
+// ---------- agent 能力面：工具 + 系统提示（别的会话里 agent 靠这个找到论文库） ----------
+const toolDefs = []
+const promptSections = []
+const agentCtx = {
+  tools: { register: (def) => { toolDefs.push(def); return () => {} } },
+  systemPrompt: { section: (sec) => { promptSections.push(sec); return () => {} } },
+}
+const disposeSurface = impl.registerAgentSurface(agentCtx, {
+  vault,
+  homeRoot: cfgRoot,
+  configDir: path.join(cfgRoot, 'config'),
+  dataRoot: path.join(cfgRoot, 'data'),
+  statePath: path.join(cfgRoot, 'state2.json'),
+  secretsPath: path.join(cfgRoot, 'secrets2.json'),
+})
+check(
+  '注册 agent 工具（paperdepot_search / paperdepot_import）',
+  toolDefs.map((t) => t.name).join(',') === 'paperdepot_search,paperdepot_import',
+  toolDefs.map((t) => t.name).join(','),
+)
+check(
+  '工具描述指向论文库、明确避开 Zotero',
+  toolDefs.every((t) => t.description.includes('论文库')) && toolDefs.some((t) => t.description.includes('Zotero')),
+)
+check(
+  '工具参数是对象 schema',
+  toolDefs.every((t) => t.parameters && t.parameters.type === 'object'),
+  JSON.stringify(toolDefs.map((t) => Object.keys(t.parameters.properties || {}))),
+)
+check(
+  '系统提示包含论文库段落',
+  promptSections.length === 1 && promptSections[0].name === 'paperdepot:library' && promptSections[0].text.includes('论文库') && promptSections[0].text.includes('Zotero'),
+  promptSections.map((s) => s.name).join(','),
+)
+const searchTool = toolDefs.find((t) => t.name === 'paperdepot_search')
+const found = await searchTool.execute({ query: 'Demo' }, {})
+check('paperdepot_search 能查 fixture 库', found.text.includes('Demo Paper'), found.text.split('\n')[0])
+const missing = await searchTool.execute({ query: 'no-such-paper-xyz' }, {})
+check('paperdepot_search 未命中时说明库里篇数', missing.text.includes('没有命中'), missing.text)
+let badImport = ''
+try {
+  const importTool = toolDefs.find((t) => t.name === 'paperdepot_import')
+  await importTool.execute({ path: path.join(cfgRoot, 'nope.pdf') }, {})
+} catch (err) {
+  badImport = String((err && err.message) || err)
+}
+check('paperdepot_import 拒绝不存在的路径', badImport.includes('不存在'), badImport)
+disposeSurface()
+check('agent 能力面可卸载', typeof disposeSurface === 'function')
+
+// host 壳要真的把它挂到 ctx 上（重启后 DSH 里才看得见）
+const hostMod = await import(pathToFileURL(path.join(root, 'lib/host.js')).href)
+const hostTools = []
+const hostPrompt = []
+hostMod.apply(
+  {
+    effect: (cb) => cb(),
+    webServer: { register: () => () => {} },
+    tools: { register: (def) => { hostTools.push(def); return () => {} } },
+    systemPrompt: { section: (sec) => { hostPrompt.push(sec); return () => {} } },
+  },
+  { vault, homeRoot: cfgRoot, configDir: path.join(cfgRoot, 'config'), dataRoot: path.join(cfgRoot, 'data'), statePath: path.join(cfgRoot, 'state3.json') },
+)
+await new Promise((resolve) => setTimeout(resolve, 400))
+check('host apply 挂上 agent 工具', hostTools.length === 2, hostTools.map((t) => t.name).join(','))
+check('host apply 挂上系统提示', hostPrompt.length === 1, hostPrompt.map((s) => s.name).join(','))
 
 // ---------- 首次配置（onboarding） ----------
 // 安装态回归：宿主写文件 key，Python 子进程必须读到同一份（不联网、不打印 key）
@@ -327,6 +403,11 @@ check('client 注册 main 整页内容', mainEntry && mainEntry.key === 'paperde
 check('client 不再占用会话页签/输入区', !clientSrc.includes('conversation.view') && !clientSrc.includes('conversation.composer'))
 check('client 代码含导入 UI', clientSrc.includes('/paperdepot/api/import') && clientSrc.includes('onDrop'))
 check('client 含概念页签、无插件内关系图页签', clientSrc.includes("['concepts', '概念'") && !clientSrc.includes("['graph', '关系图'"))
+check(
+  'client 复制按钮用绝对路径',
+  clientSrc.includes('data.paths') && !clientSrc.includes('1-Papers/${data.dir}/index.md'),
+)
+check('client 复制按钮说明绝对路径', clientSrc.includes('复制全文的绝对路径'))
 check('client 含重建导航/打开 Obsidian', clientSrc.includes('/rebuild-nav') && clientSrc.includes('打开 Obsidian'))
 check('client 含面板级拖拽/路径导入', clientSrc.includes('onDrop') && clientSrc.includes('/import-path'))
 check('client 含错误边界', clientSrc.includes('getDerivedStateFromError'))

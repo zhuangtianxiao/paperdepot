@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- agent 能力面：注册 `paperdepot_search` / `paperdepot_import` 两个工具，并往系统提示加一段
+  「论文库」说明（库位置、先查重再入库、不要默认走 Zotero、上传 MinerU 前先确认涉密材料）。
+  别的项目的会话里说「下载这篇并导入论文库」就能直接入库，不用打开面板，也不会被当成
+  Zotero 任务。`paperdepot_import` 接受本地 PDF 路径或直链 PDF URL，跑与面板相同的流水线
+  （MinerU → 元数据/参考文献 → 摘要与受控标签 → 导航），返回条目名、年份、DOI 与 `index.md` 路径。
+  工具与系统提示在插件加载时注册，升级后需重启一次 DSH。
+
+### Changed
+
+- 论文详情的「复制路径」改为复制 **`full.md` 的绝对路径**（条目没有 `full.md` 时回退 `index.md`，
+  并提示）。之前复制的是相对库根的 `1-Papers/<条目>/index.md`：会话工作区不在库目录时
+  agent 解析不到这个路径；绝对路径可以直接粘进任意工作区的会话里交给 `read`。
+
 ## [0.3.1] - 2026-11-15
 
 ### Fixed

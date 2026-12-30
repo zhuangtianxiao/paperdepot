@@ -19,6 +19,9 @@ PDF
 ## 功能
 
 - **拖 PDF 入库**：拖拽、选择文件或粘贴本地路径；同一 PDF 按指纹自动跳过。
+- **agent 直接入库**：向 DSH 注册 `paperdepot_search` / `paperdepot_import` 两个工具，
+  并在系统提示里注明论文库的位置和用法——**任意工作区**的会话都能直接「下载并导入」，
+  不会默认转去 Zotero。
 - **自动元数据**：优先读 PDF 首页 DOI / arXiv 号，再走 Crossref / arXiv 精确查询。
 - **参考文献提取**：从 `full.md` 的「References / 参考文献」段生成 `references.md`
   （纯规则、不调 LLM），保留原文顺序并补 DOI / arXiv 链接；`index.md` 末尾加入口，
@@ -150,10 +153,12 @@ pnpm add "link:D:\path\to\paperdepot"
 | 动作 | 怎么做 |
 |---|---|
 | 导入单篇 | 把 PDF 拖进「论文库」面板，或点「选择 PDF」，或在输入框粘贴本地路径后回车 |
+| 在任意会话里入库 | 对 agent 说「下载这篇并导入论文库」：它先 `paperdepot_search` 查重，再 `paperdepot_import` 入库（本地路径或直链 PDF），不会转去 Zotero |
 | 批量导入（CLI） | `python tools/ingest.py "D:\papers\*.pdf" --vault "<库路径>"` |
 | 从 Zotero 批量导入 | 设置 `ZOTERO_STORAGE` 环境变量指向 Zotero storage，再 `python tools/ingest.py --from-storage --limit 20 --vault "<库路径>"` |
 | 看统计 | 面板「总览」页 |
 | 搜索条目 | 面板「论文」页；点开可看 `index.md` 原文、在 Obsidian 打开 |
+| 复制全文路径 | 论文详情右上角「复制路径」；剪贴板是 `full.md` 的绝对路径（没有时回退 `index.md`），粘到任意工作区的会话里 agent 可直接 `read` |
 | 补摘要 | 论文页里对「待生成」条目点「生成摘要与标签」 |
 | 补参考文献 | `python tools/make_references.py --vault "<库路径>" --entry "<条目目录名>"`；批量用 `--all`（重复跑会 SKIP）。`full.md` 没有文献段的条目会自动用 DOI/arXiv 在线补全，加 `--offline` 可禁用；对已生成的条目加 `--force` 可在 S2 恢复可用后把 Crossref 结果升级为 S2 结果。同时把引文标题匹配回库内论文，在 `index.md` 写「库内引用」块（论文 → 论文的引用边），`--no-cites` 可关闭 |
 | 体检论文库 | `python tools/verify_vault.py --vault "<库路径>"`；`--json` 出机器可读报告，`--ignore <条目>` 压掉已知警告，`--fix-duplicates [--apply]` 隔离 PDF 完全相同的重复 |
@@ -162,6 +167,20 @@ pnpm add "link:D:\path\to\paperdepot"
 | 看关系图 | 在 Obsidian 里用原生 Graph / Local Graph；论文页导航块提供概念/分类边，`库内引用` 块提供论文 → 论文的引用边。`重建导航` 会顺带写入颜色分组，并排除自动生成的目录/统计页（它们连向全部条目，留在图里会抢占中心） |
 | 重建分类页/导航 | 面板「重建导航」（幂等，可反复跑） |
 | 手机阅读 | `python tools/make_mobile_reader.py --vault "<库路径>" --out "<输出目录>"`，把产物放到同步盘 |
+
+### 让 agent 入库（任意工作区）
+
+插件会向 DSH 注册两个工具，并往系统提示里加一段；所以在**别的项目的会话**里也能直接用：
+
+| 工具 | 作用 |
+|---|---|
+| `paperdepot_search` | 按标题 / 作者 / 年份 / 期刊 / 标签 / DOI 查库里有没有；导入前查重 |
+| `paperdepot_import` | 入库：本地 PDF 绝对路径，或直链 PDF URL（如 arXiv 的 `.pdf`）；`summarize:false` 可只入库不生成摘要 |
+
+`paperdepot_import` 跑的是和面板相同的流水线（MinerU → 元数据 / 参考文献 → 摘要与受控标签 → 导航），
+返回条目名、年份、DOI 和 `index.md` 路径。用户明确点名 Zotero 时才走 Zotero。
+
+> 工具与系统提示在插件加载时注册，升级插件后需要重启一次 DSH；只改 `lib/impl.js` 是热更新的。
 
 ## 数据位置
 
